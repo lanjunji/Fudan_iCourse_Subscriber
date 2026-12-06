@@ -23,6 +23,7 @@ import re
 import subprocess
 import threading
 import time
+from io import BytesIO
 from typing import Callable, Optional
 
 import numpy as np
@@ -637,7 +638,9 @@ class Transcriber:
     # ── Public mode 2 — legacy URL streaming (fallback) ─────────────────
 
     def transcribe_url(self, url: str, timeout: int = 7200,
-                       http_headers: Optional[str] = None
+                       http_headers: Optional[str] = None, *,
+                       audio_track: int | None = None,
+                       channel: int | None = None,
                        ) -> tuple[str, list[dict]]:
         """Stream audio directly from a URL through an ffmpeg pipe.
 
@@ -649,16 +652,46 @@ class Transcriber:
         cmd = ["ffmpeg"]
         if http_headers:
             cmd += ["-headers", http_headers]
+        if audio_track is not None:
+            cmd += ["-rw_timeout", "15000000"]
+        else:
+            cmd += [
+                "-reconnect", "1",
+                "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5",
+            ]
+        cmd += ["-i", url, "-vn"]
+        if audio_track is not None:
+            cmd += ["-map", f"0:{audio_track}"]
+        if channel is not None:
+            cmd += ["-af", f"pan=mono|c0=c{channel}"]
         cmd += [
-            "-reconnect", "1",
-            "-reconnect_streamed", "1",
-            "-reconnect_delay_max", "5",
-            "-i", url,
-            "-vn",
             "-ar", str(SAMPLE_RATE), "-ac", "1",
             "-f", "f32le", "-",
         ]
         return self._transcribe_with_inline_ffmpeg(cmd, timeout=timeout)
+
+    def transcribe_sample(
+        self, url: str, http_headers: str, audio_track: int,
+        offset: float, channel: int | None = None,
+    ) -> list[dict]:
+        """Recognize a short excerpt without storing it or logging its text."""
+        cmd = [
+            "ffmpeg", "-v", "error", "-rw_timeout", "10000000",
+            "-headers", http_headers, "-ss", str(offset), "-i", url,
+            "-map", f"0:{audio_track}", "-vn", "-t", "20",
+        ]
+        if channel is not None:
+            cmd += ["-af", f"pan=mono|c0=c{channel}"]
+        cmd += ["-ar", str(SAMPLE_RATE), "-ac", "1", "-f", "f32le", "-"]
+        result = subprocess.run(cmd, capture_output=True, timeout=25)
+        if result.returncode or not result.stdout:
+            return []
+        pcm = BytesIO(result.stdout)
+        _, segments = self._consume_pcm_stream(
+            pcm.read, lambda: True, lambda: b"", lambda: 0, 25, label="audio sample"
+        )
+        return segments
 
     def transcribe_video(self, video_path: str) -> tuple[str, list[dict]]:
         """Transcribe a local mp4 file via ffmpeg-to-pipe."""

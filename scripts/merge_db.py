@@ -84,7 +84,7 @@ def merge(local_path: str, remote_path: str):
             """)
 
             # 3) Lectures: merge existing rows (progress forward only)
-            #    - Progress fields: COALESCE(local, remote) — prefer non-null
+            #    - A newer set of notes may reset its email delivery marker
             #    - Error fields: clear if processed, otherwise keep the most info
             conn.execute("""
                 UPDATE main.lectures SET
@@ -92,7 +92,12 @@ def merge(local_path: str, remote_path: str):
                     summary       = COALESCE(l.summary,       main.lectures.summary),
                     summary_model = COALESCE(l.summary_model, main.lectures.summary_model),
                     processed_at  = COALESCE(l.processed_at,  main.lectures.processed_at),
-                    emailed_at    = COALESCE(l.emailed_at,    main.lectures.emailed_at),
+                    emailed_at = CASE
+                        WHEN l.processed_at > main.lectures.processed_at
+                             AND l.summary IS NOT main.lectures.summary
+                        THEN l.emailed_at
+                        ELSE COALESCE(l.emailed_at, main.lectures.emailed_at)
+                    END,
                     error_msg = CASE
                         WHEN COALESCE(l.processed_at, main.lectures.processed_at) IS NOT NULL
                         THEN NULL
@@ -110,6 +115,10 @@ def merge(local_path: str, remote_path: str):
                     END
                 FROM local.lectures l
                 WHERE main.lectures.sub_id = l.sub_id
+                  AND (
+                      l.processed_at IS NULL OR main.lectures.processed_at IS NULL
+                      OR l.processed_at >= main.lectures.processed_at
+                  )
             """)
 
             # 4) PPT pages: insert local-only rows.  Existing rows are left

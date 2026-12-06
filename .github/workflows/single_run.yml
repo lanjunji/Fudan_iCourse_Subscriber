@@ -12,6 +12,15 @@ on:
         required: false
         default: false
         type: boolean
+      rebuild_sparse_transcripts:
+        description: "Repair completed notes with under 100 transcript characters using alternate audio tracks"
+        required: false
+        default: false
+        type: boolean
+      repair_lecture_id:
+        description: "Optional lecture ID to repair (leave empty for every eligible lecture)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -164,6 +173,8 @@ jobs:
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
           COURSE_IDS: ${{ inputs.course_ids }}
           USE_OFFICIAL_TRANSCRIPT: ${{ inputs.use_official_transcript && '1' || '' }}
+          REBUILD_SPARSE_TRANSCRIPTS: ${{ inputs.rebuild_sparse_transcripts && '1' || '' }}
+          REPAIR_LECTURE_ID: ${{ inputs.repair_lecture_id }}
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}

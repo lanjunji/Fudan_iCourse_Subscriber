@@ -436,7 +436,9 @@ class ICourseClient:
 
         return data.get("data", {})
 
-    def get_sub_info(self, course_id: str, sub_id: str) -> dict:
+    def get_sub_info(
+        self, course_id: str, sub_id: str, *, published_only: bool = False
+    ) -> dict:
         """Get lecture info including video URLs and timestamp.
 
         Returns the data payload from the API.
@@ -459,12 +461,43 @@ class ICourseClient:
         data = resp.json()
         payload = data.get("data") or {}
 
-        if data.get("code") != 0 and not payload:
+        if data.get("code") != 0 and (published_only or not payload):
             raise RuntimeError(
                 f"API error for sub-info {sub_id}: {data.get('msg')}"
             )
 
         return payload
+
+    def get_published_video_urls(self, course_id: str, sub_id: str) -> list[str]:
+        """List the distinct playback sources advertised for a published lecture."""
+        info = self.get_sub_info(course_id, sub_id, published_only=True)
+        playurl = info.get("playurl")
+        primary = list(playurl.values()) if isinstance(playurl, dict) else [playurl]
+        primary = [url for url in primary if isinstance(url, str)]
+        content = info.get("content") or {}
+        playback = content.get("playback") or {}
+        sources = [*primary[:1], playback.get("url")]
+        video_list = info.get("video_list") or {}
+        entries = video_list.values() if isinstance(video_list, dict) else (
+            video_list if isinstance(video_list, list) else []
+        )
+        for entry in entries:
+            if isinstance(entry, dict):
+                sources.extend(entry.get(field) for field in ("play_url", "url", "preview_url"))
+        sources.extend(primary[1:])
+
+        urls = {}
+        now = info.get("now") or content.get("now")
+        timestamp = int(now) if str(now).isdigit() else None
+        for source in sources:
+            if not isinstance(source, str):
+                continue
+            parsed = urlparse(source)
+            if parsed.scheme in ("https", "http") and parsed.netloc and parsed.path.endswith(".mp4"):
+                urls.setdefault((parsed.netloc, parsed.path), source)
+        return [
+            self.sign_video_url(url, now=timestamp) for url in list(urls.values())[:4]
+        ]
 
     def get_video_url(self, course_id: str, sub_id: str) -> str | None:
         """Get a signed MP4 video URL for a specific lecture.

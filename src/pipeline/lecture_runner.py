@@ -42,6 +42,7 @@ import time
 from typing import TYPE_CHECKING, Optional
 
 from src.ai import bucketer
+from src.pipeline.audio_recovery import recover_audio_transcript
 from src.pipeline.ppt_pipeline import PPTPipeline
 from src.ai.transcriber import IncompleteAudioError, NoAudioStreamError
 from src.runtime import config
@@ -89,6 +90,9 @@ class LectureRunner:
         date = lecture.get("date", "")
         t_start = time.time()
         self._reporter.lecture_start(course_title, sub_title, date)
+
+        if lecture.get("repair_sparse_transcript"):
+            return self._repair_sparse_transcript(course_id, course_title, sub_id)
 
         existing = self._db.get_lecture(sub_id)
         # ── Phase A — short-circuit if a summary already exists ─────────
@@ -180,11 +184,27 @@ class LectureRunner:
             and existing.get("summary")
         )
 
+    def _repair_sparse_transcript(
+        self, course_id: str, course_title: str, sub_id: str
+    ) -> Optional[str]:
+        """Replace notes after a usable transcript is recovered from audio."""
+        recovered = recover_audio_transcript(
+            self._client, self._transcriber, self._reporter, course_id, sub_id
+        )
+        if recovered is None:
+            self._reporter.info("    [Repair] No usable audio transcript; kept existing notes.")
+            return None
+        transcript, segments = recovered
+        return self._summarize(
+            sub_id, course_title, transcript, segments, replacing=True
+        )
+
     def prefetch_first(self, course_id: str, sub_id: str) -> None:
         """Prefetch for the first lecture in the batch — same decision
         logic (skip the audio download when transcription won't need it)
         as the in-loop Phase C prefetch."""
-        self._schedule_next((course_id, sub_id))
+        if not config.REBUILD_SPARSE_TRANSCRIPTS:
+            self._schedule_next((course_id, sub_id))
 
     def _schedule_next(self, next_info: Optional[tuple[str, str]]):
         if next_info is None:
@@ -368,7 +388,8 @@ class LectureRunner:
             return None
 
     def _summarize(self, sub_id: str, course_title: str, transcript: str,
-                   transcript_segments: list[dict] | None) -> Optional[str]:
+                   transcript_segments: list[dict] | None,
+                   *, replacing: bool = False) -> Optional[str]:
         try:
             kept_pages = self._db.get_done_ppt_pages(sub_id)
             prompt_text, mode = bucketer.assemble(
@@ -385,7 +406,13 @@ class LectureRunner:
             self._reporter.info(
                 f"    [OK] Summary by {model_used}: {len(summary)} chars"
             )
-            self._db.update_summary(sub_id, summary, model_used)
+            if replacing:
+                if not summary.strip():
+                    self._reporter.info("    [Repair] Empty summary; kept existing notes.")
+                    return None
+                self._db.replace_lecture_notes(sub_id, transcript, summary, model_used)
+            else:
+                self._db.update_summary(sub_id, summary, model_used)
             return summary
         except Exception as e:
             self._reporter.info(

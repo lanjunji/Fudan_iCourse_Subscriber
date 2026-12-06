@@ -13,6 +13,9 @@ from src.data.schema import (
 )
 
 
+SPARSE_TRANSCRIPT_MAX_LENGTH = 99
+
+
 class Database:
     """SQLite database for course and lecture tracking.
 
@@ -213,6 +216,31 @@ class Database:
         with self._lock:
             rows = self.conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
+
+    def get_sparse_processed_sub_ids(self, course_id: str) -> set[str]:
+        """Find completed lectures eligible for an explicit subtitle repair."""
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT sub_id FROM lectures
+                   WHERE course_id = ? AND processed_at IS NOT NULL
+                   AND LENGTH(TRIM(COALESCE(transcript, ''))) <= ?""",
+                (course_id, SPARSE_TRANSCRIPT_MAX_LENGTH),
+            ).fetchall()
+        return {row["sub_id"] for row in rows}
+
+    def replace_lecture_notes(
+        self, sub_id: str, transcript: str, summary: str, model: str
+    ):
+        """Commit the replacement notes and queue their delivery together."""
+        with self._lock, self.conn:
+            self.conn.execute(
+                """UPDATE lectures
+                   SET transcript = ?, summary = ?, summary_model = ?,
+                       processed_at = ?, emailed_at = NULL,
+                       error_stage = NULL, error_msg = NULL, error_count = 0
+                   WHERE sub_id = ?""",
+                (transcript, summary, model, datetime.now().isoformat(), sub_id),
+            )
 
     def update_transcript(self, sub_id: str, transcript: str):
         with self._lock, self.conn:

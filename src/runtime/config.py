@@ -173,6 +173,9 @@ USE_OFFICIAL_TRANSCRIPT = (
     in ("1", "true", "yes")
 )
 
+REBUILD_SPARSE_TRANSCRIPTS = os.environ.get("REBUILD_SPARSE_TRANSCRIPTS") == "1"
+REPAIR_LECTURE_ID = os.environ.get("REPAIR_LECTURE_ID", "").strip()
+
 # 监控的课程 ID 列表
 COURSE_IDS = [
     c.strip()

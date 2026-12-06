@@ -115,6 +115,19 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
                     reporter.course_dedup_skip(title, lec["sub_id"])
             lectures = deduped
 
+            if config.REBUILD_SPARSE_TRANSCRIPTS:
+                repair_ids = db.get_sparse_processed_sub_ids(course_id)
+                if config.REPAIR_LECTURE_ID:
+                    repair_ids.intersection_update({config.REPAIR_LECTURE_ID})
+                new_lectures = [
+                    {**lec, "repair_sparse_transcript": True}
+                    for lec in lectures
+                    if lec.get("has_playback") and str(lec["sub_id"]) in repair_ids
+                ]
+                reporter.course_new_count(len(new_lectures))
+                out.extend((course_id, course_title, lec) for lec in new_lectures)
+                continue
+
             known_processed = db.get_processed_sub_ids(course_id)
             new_lectures = [
                 lec for lec in lectures
@@ -203,6 +216,8 @@ def _send_email(emailer: Emailer | None, db: Database, reporter: Reporter,
                 email_items: list) -> None:
     """Append any previously-processed-but-unsent lectures, then send."""
     unsent = db.get_unsent_lectures()
+    if config.REBUILD_SPARSE_TRANSCRIPTS:
+        unsent = []  # Only send notes replaced by this repair run.
     if unsent:
         seen_sub_ids = {item["sub_id"] for item in email_items}
         for row in unsent:
