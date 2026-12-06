@@ -189,7 +189,8 @@ class LectureRunner:
     ) -> Optional[str]:
         """Replace notes after a usable transcript is recovered from audio."""
         recovered = recover_audio_transcript(
-            self._client, self._transcriber, self._reporter, course_id, sub_id
+            self._client, self._scheduler.audio_downloader, self._transcriber,
+            self._reporter, course_id, sub_id,
         )
         if recovered is None:
             self._reporter.info("    [Repair] No usable audio transcript; kept existing notes.")

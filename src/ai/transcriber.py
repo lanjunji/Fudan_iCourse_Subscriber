@@ -37,6 +37,7 @@ WINDOW_SIZE = 512  # VAD window in samples (~32 ms at 16 kHz)
 BYTES_PER_SAMPLE = 4  # float32
 BYTES_PER_SECOND = SAMPLE_RATE * BYTES_PER_SAMPLE
 SILENCE_GAP_THRESHOLD_SEC = 30 * 60  # 30 min of no speech → suspected cutoff
+AUDIO_NORMALIZATION_FILTER = "highpass=f=65,dynaudnorm=m=10:p=0.85"
 
 
 class MediaReadError(RuntimeError):
@@ -69,7 +70,7 @@ def _audio_filters(channel: int | None, normalize: bool) -> list[str]:
     if channel is not None:
         filters.append(f"pan=mono|c0=c{channel}")
     if normalize:
-        filters.extend(("highpass=f=65", "dynaudnorm=m=10:p=0.85"))
+        filters.append(AUDIO_NORMALIZATION_FILTER)
     return ["-af", ",".join(filters)] if filters else []
 
 

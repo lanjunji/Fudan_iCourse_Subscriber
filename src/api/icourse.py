@@ -471,20 +471,20 @@ class ICourseClient:
     def get_published_video_urls(self, course_id: str, sub_id: str) -> list[str]:
         """List the distinct playback sources advertised for a published lecture."""
         info = self.get_sub_info(course_id, sub_id, published_only=True)
-        playurl = info.get("playurl")
-        primary = list(playurl.values()) if isinstance(playurl, dict) else [playurl]
-        primary = [url for url in primary if isinstance(url, str)]
         content = info.get("content") or {}
         playback = content.get("playback") or {}
-        sources = [*primary[:1], playback.get("url")]
         video_list = info.get("video_list") or {}
         entries = video_list.values() if isinstance(video_list, dict) else (
             video_list if isinstance(video_list, list) else []
         )
-        for entry in entries:
-            if isinstance(entry, dict):
-                sources.extend(entry.get(field) for field in ("play_url", "url", "preview_url"))
-        sources.extend(primary[1:])
+        entries = [entry for entry in entries if isinstance(entry, dict)]
+        playurl = info.get("playurl")
+        direct = list(playurl.values()) if isinstance(playurl, dict) else [playurl]
+        # Match the regular downloader's published-source order.
+        sources = [entry.get("preview_url") for entry in entries]
+        sources.extend(direct)
+        sources.append(playback.get("url"))
+        sources.extend(entry.get(field) for entry in entries for field in ("play_url", "url"))
 
         urls = {}
         now = info.get("now") or content.get("now")

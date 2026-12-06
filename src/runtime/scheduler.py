@@ -173,7 +173,8 @@ class AudioDownloader:
                 if isinstance(h, AudioHandle)
             )
 
-    def schedule(self, client, course_id: str, sub_id: str) -> None:
+    def schedule(self, client, course_id: str, sub_id: str, *,
+                 video_url: str | None = None, audio_filter: str | None = None) -> None:
         """Reserve a slot for sub_id and spawn ffmpeg in the background.
 
         Returns immediately. If all slots are taken the spawn blocks in its
@@ -189,7 +190,7 @@ class AudioDownloader:
 
         threading.Thread(
             target=self._spawn_when_ready,
-            args=(client, course_id, sub_id, pending),
+            args=(client, course_id, sub_id, pending, video_url, audio_filter),
             name=f"audio-spawn-{sub_id}",
             daemon=True,
         ).start()
@@ -201,11 +202,12 @@ class AudioDownloader:
                 self._active.pop(sub_id, None)
 
     def _spawn_when_ready(self, client, course_id: str, sub_id: str,
-                          pending: _PendingSpawn):
+                          pending: _PendingSpawn, video_url: str | None,
+                          audio_filter: str | None):
         try:
             self._sem.acquire()
             try:
-                url = client.get_video_url(course_id, sub_id)
+                url = video_url if video_url is not None else client.get_video_url(course_id, sub_id)
                 if not url:
                     self._pop_if_mine(sub_id, pending)
                     self._sem.release()
@@ -223,6 +225,10 @@ class AudioDownloader:
                     "-reconnect_delay_max", "5",
                     "-i", vpn_url,
                     "-vn",
+                ]
+                if audio_filter:
+                    cmd += ["-af", audio_filter]
+                cmd += [
                     "-ar", "16000",
                     "-ac", "1",
                     "-f", "f32le",
