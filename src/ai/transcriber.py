@@ -39,6 +39,40 @@ BYTES_PER_SECOND = SAMPLE_RATE * BYTES_PER_SAMPLE
 SILENCE_GAP_THRESHOLD_SEC = 30 * 60  # 30 min of no speech → suspected cutoff
 
 
+class MediaReadError(RuntimeError):
+    """Media I/O failure described without request URLs or headers."""
+
+
+def media_error_summary(stderr: bytes, returncode: int) -> str:
+    """Classify FFmpeg errors without printing its potentially sensitive output."""
+    message = stderr.decode(errors="replace").lower()
+    status = re.search(r"(?:http error|server returned|http/[\d.]+)\s+(\d{3})", message)
+    if status:
+        return f"HTTP {status.group(1)}"
+    status_class = re.search(r"server returned ([45])xx", message)
+    if status_class:
+        return f"HTTP {status_class.group(1)}xx"
+    for fragment, reason in (
+        ("seek", "seek failed"),
+        ("timed out", "network timeout"),
+        ("matches no streams", "audio track not found"),
+        ("invalid data", "invalid media data"),
+        ("option not found", "unsupported FFmpeg option"),
+    ):
+        if fragment in message:
+            return reason
+    return f"process exit {returncode}"
+
+
+def _audio_filters(channel: int | None, normalize: bool) -> list[str]:
+    filters = []
+    if channel is not None:
+        filters.append(f"pan=mono|c0=c{channel}")
+    if normalize:
+        filters.extend(("highpass=f=65", "dynaudnorm=m=10:p=0.85"))
+    return ["-af", ",".join(filters)] if filters else []
+
+
 # ── Shared resource meter state (network delta tracking) ──────────────────
 _rm_net_last: tuple[float, int, int] | None = None
 
@@ -641,6 +675,7 @@ class Transcriber:
                        http_headers: Optional[str] = None, *,
                        audio_track: int | None = None,
                        channel: int | None = None,
+                       normalize: bool = False,
                        ) -> tuple[str, list[dict]]:
         """Stream audio directly from a URL through an ffmpeg pipe.
 
@@ -663,8 +698,7 @@ class Transcriber:
         cmd += ["-i", url, "-vn"]
         if audio_track is not None:
             cmd += ["-map", f"0:{audio_track}"]
-        if channel is not None:
-            cmd += ["-af", f"pan=mono|c0=c{channel}"]
+        cmd += _audio_filters(channel, normalize)
         cmd += [
             "-ar", str(SAMPLE_RATE), "-ac", "1",
             "-f", "f32le", "-",
@@ -673,20 +707,25 @@ class Transcriber:
 
     def transcribe_sample(
         self, url: str, http_headers: str, audio_track: int,
-        offset: float, channel: int | None = None,
+        offset: float, channel: int | None = None, *, normalize: bool = False,
     ) -> list[dict]:
         """Recognize a short excerpt without storing it or logging its text."""
-        cmd = [
-            "ffmpeg", "-v", "error", "-rw_timeout", "10000000",
-            "-headers", http_headers, "-ss", str(offset), "-i", url,
-            "-map", f"0:{audio_track}", "-vn", "-t", "20",
-        ]
-        if channel is not None:
-            cmd += ["-af", f"pan=mono|c0=c{channel}"]
+        cmd = ["ffmpeg", "-nostdin", "-v", "warning", "-rw_timeout", "10000000"]
+        if http_headers:
+            cmd += ["-headers", http_headers]
+        if offset:
+            cmd += ["-ss", str(offset)]
+        cmd += ["-i", url, "-map", f"0:{audio_track}", "-vn", "-t", "20"]
+        cmd += _audio_filters(channel, normalize)
         cmd += ["-ar", str(SAMPLE_RATE), "-ac", "1", "-f", "f32le", "-"]
-        result = subprocess.run(cmd, capture_output=True, timeout=25)
-        if result.returncode or not result.stdout:
-            return []
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=25)
+        except subprocess.TimeoutExpired:
+            raise MediaReadError("sample read timed out") from None
+        if result.returncode:
+            raise MediaReadError(media_error_summary(result.stderr, result.returncode))
+        if not result.stdout:
+            raise MediaReadError("FFmpeg returned no audio samples")
         pcm = BytesIO(result.stdout)
         _, segments = self._consume_pcm_stream(
             pcm.read, lambda: True, lambda: b"", lambda: 0, 25, label="audio sample"
@@ -722,12 +761,19 @@ class Transcriber:
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
         stderr_thread.start()
 
+        def _finish_stderr():
+            # The consumer calls this after stdout EOF. Wait for FFmpeg
+            # before reading its status or validating the input duration.
+            proc.wait(timeout=5)
+            stderr_thread.join(timeout=5)
+            return b"".join(stderr_chunks)
+
         try:
             transcript, segments = self._consume_pcm_stream(
                 read_fn=lambda n: proc.stdout.read(n),
                 is_eof_fn=lambda: True,  # pipe: empty read == EOF
-                stderr_provider=lambda: b"".join(stderr_chunks),
-                return_code_fn=lambda: proc.returncode,
+                stderr_provider=_finish_stderr,
+                return_code_fn=proc.poll,
                 timeout=timeout,
                 wait_on_empty_sec=0,
                 label="pipe",
